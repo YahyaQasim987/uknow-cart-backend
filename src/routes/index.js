@@ -24,6 +24,7 @@ import paymentRoutes from './payment.routes.js';
 import expenseRoutes from './expense.routes.js';
 import paymentPolicyRoutes from './payment-policy.routes.js';
 import courierRoutes from './courier.routes.js';
+import dealRoutes from './deal.routes.js';
 
 const apiRouter = Router();
 
@@ -53,5 +54,6 @@ apiRouter.use('/payments', paymentRoutes);
 apiRouter.use('/expenses', expenseRoutes);
 apiRouter.use('/payment-policies', paymentPolicyRoutes);
 apiRouter.use('/couriers', courierRoutes);
+apiRouter.use('/deals', dealRoutes);
 
 export default apiRouter;

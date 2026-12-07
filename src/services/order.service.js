@@ -46,6 +46,7 @@ function checkoutFingerprint(payload = {}) {
     items: (Array.isArray(payload.items) ? payload.items : []).map(item => ({
       productId: item.productId,
       variantId: item.variantId || null,
+      dealId: item.dealId || null,
       quantity: Number(item.quantity)
     })),
     customer: {

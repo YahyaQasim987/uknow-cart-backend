@@ -39,6 +39,83 @@ export class PricingService {
   }
 
   /**
+   * Expand one bundle deal into its component product lines.
+   * The admin-set deal price is distributed across the products in proportion to
+   * their catalog price, so inventory, seller attribution and order items keep
+   * working on real products while the customer pays the bundle price.
+   */
+  static async resolveDealLines(dealId, quantity) {
+    const bundleCount = parseInt(quantity, 10);
+    if (isNaN(bundleCount) || bundleCount < 1) {
+      const error = new Error(`Invalid deal quantity "${quantity}".`);
+      error.statusCode = 400;
+      error.isOperational = true;
+      throw error;
+    }
+
+    const [dealRows] = await pool.query(
+      `SELECT id, title, deal_price FROM deals
+       WHERE id = ? AND is_active = TRUE
+         AND (starts_at IS NULL OR starts_at <= NOW())
+         AND (ends_at IS NULL OR ends_at >= NOW())`,
+      [dealId]
+    );
+    if (!dealRows.length) {
+      const error = new Error('This deal is no longer available.');
+      error.statusCode = 400;
+      error.isOperational = true;
+      throw error;
+    }
+
+    const [rows] = await pool.query(
+      `SELECT di.product_id, di.quantity AS bundle_quantity, p.price
+       FROM deal_items di
+       JOIN products p ON p.id = di.product_id
+       WHERE di.deal_id = ? AND p.archived_at IS NULL
+       ORDER BY di.created_at ASC, di.id ASC`,
+      [dealId]
+    );
+    if (!rows.length) {
+      const error = new Error('This deal has no available products.');
+      error.statusCode = 400;
+      error.isOperational = true;
+      throw error;
+    }
+
+    const regularTotal = rows.reduce(
+      (sum, row) => sum + parseFloat(row.price) * Number(row.bundle_quantity || 1),
+      0
+    );
+    const dealPrice = parseFloat(dealRows[0].deal_price);
+    if (!(regularTotal > 0) || !(dealPrice >= 0)) {
+      const error = new Error('This deal has an invalid price configuration.');
+      error.statusCode = 400;
+      error.isOperational = true;
+      throw error;
+    }
+
+    const lines = [];
+    let allocated = 0;
+    rows.forEach((row, index) => {
+      const bundleQuantity = Number(row.bundle_quantity || 1);
+      const lineRegular = parseFloat(row.price) * bundleQuantity;
+      const isLast = index === rows.length - 1;
+      const share = isLast
+        ? round2(Math.max(0, dealPrice - allocated))
+        : round2((dealPrice * lineRegular) / regularTotal);
+      allocated = round2(allocated + share);
+      lines.push({
+        productId: row.product_id,
+        quantity: bundleQuantity * bundleCount,
+        dealId,
+        dealTitle: dealRows[0].title,
+        dealUnitPrice: bundleQuantity > 0 ? round2(share / bundleQuantity) : share
+      });
+    });
+    return lines;
+  }
+
+  /**
    * Authoritative calculation of an order/cart breakdown
    * @param {Array<{ productId: string, variantId?: string, quantity: number }>} items
    * @param {Object} options - { couponCode, deliverySpeed, city, customSettings }
@@ -72,8 +149,19 @@ export class PricingService {
     let subtotalCents = 0;
     const validatedItems = [];
 
-    // Query products/variants to verify database prices
+    // Bundle deals expand into their component product lines before pricing.
+    const expandedItems = [];
     for (const item of items) {
+      if (item && item.dealId) {
+        const dealLines = await PricingService.resolveDealLines(item.dealId, item.quantity);
+        expandedItems.push(...dealLines);
+      } else {
+        expandedItems.push(item);
+      }
+    }
+
+    // Query products/variants to verify database prices
+    for (const item of expandedItems) {
       const qty = parseInt(item.quantity, 10);
       if (isNaN(qty) || qty < 1) {
         throw new Error(`Invalid quantity "${item.quantity}" for item.`);
@@ -145,11 +233,16 @@ export class PricingService {
       const listedPrice = parseFloat(itemRecord.price);
       const originalPrice = Number(itemRecord.original_price);
       const discountValue = Number(itemRecord.discount_value || 0);
-      const unitPrice = Number.isFinite(originalPrice) && originalPrice > listedPrice && discountValue > 0
+      let unitPrice = Number.isFinite(originalPrice) && originalPrice > listedPrice && discountValue > 0
         ? (itemRecord.discount_type === 'percentage'
           ? originalPrice * (1 - Math.min(discountValue, 100) / 100)
           : Math.max(0, originalPrice - discountValue))
         : listedPrice;
+      // Bundle deals are priced by the server from the deal record, never by the client.
+      const dealUnitPrice = Number(item.dealUnitPrice);
+      if (Number.isFinite(dealUnitPrice) && dealUnitPrice > 0) {
+        unitPrice = dealUnitPrice;
+      }
       const name = itemRecord.parent_name ? `${itemRecord.parent_name} - ${itemRecord.name}` : itemRecord.name;
       const stock = (itemRecord.stock || 0) - (itemRecord.reserved_stock || 0);
       const adminId = itemRecord.admin_id || null;
@@ -193,6 +286,7 @@ export class PricingService {
       validatedItems.push({
         productId: item.productId,
         variantId: item.variantId || null,
+        dealId: item.dealId || null,
         adminId,
         costPrice: round2(costPrice),
         deliveryCharges,

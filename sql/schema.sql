@@ -1282,6 +1282,56 @@ CREATE TABLE IF NOT EXISTS `order_shipments` (
   CONSTRAINT `fk_shipment_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- -----------------------------------------------------------------------------
+-- 35. BUNDLE DEALS (admin-composed multi-product combo offers)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `deals` (
+  `id` VARCHAR(50) NOT NULL,
+  `title` VARCHAR(200) NOT NULL,
+  `description` VARCHAR(500) NULL,
+  `deal_price` DECIMAL(12, 2) NOT NULL,
+  `badge` VARCHAR(50) NULL,
+  `image_url` VARCHAR(500) NULL,
+  `is_active` BOOLEAN NOT NULL DEFAULT TRUE,
+  `starts_at` DATETIME NULL,
+  `ends_at` DATETIME NULL,
+  `created_by` VARCHAR(50) NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  INDEX `idx_deals_active` (`is_active`, `starts_at`, `ends_at`),
+  CONSTRAINT `fk_deal_creator` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `chk_deal_price` CHECK (`deal_price` >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `deal_items` (
+  `id` INT AUTO_INCREMENT NOT NULL,
+  `deal_id` VARCHAR(50) NOT NULL,
+  `product_id` VARCHAR(50) NOT NULL,
+  `quantity` INT NOT NULL DEFAULT 1,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_deal_item_product` (`deal_id`, `product_id`),
+  INDEX `idx_deal_item_product` (`product_id`),
+  CONSTRAINT `fk_deal_item_deal` FOREIGN KEY (`deal_id`) REFERENCES `deals` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_deal_item_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `chk_deal_item_qty` CHECK (`quantity` > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `cart_deal_items` (
+  `id` INT AUTO_INCREMENT NOT NULL,
+  `cart_id` VARCHAR(50) NOT NULL,
+  `deal_id` VARCHAR(50) NOT NULL,
+  `quantity` INT NOT NULL DEFAULT 1,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_cart_deal` (`cart_id`, `deal_id`),
+  CONSTRAINT `fk_cart_deal_cart` FOREIGN KEY (`cart_id`) REFERENCES `carts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_cart_deal_deal` FOREIGN KEY (`deal_id`) REFERENCES `deals` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `chk_cart_deal_qty` CHECK (`quantity` > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- =============================================================================
--- END OF SCHEMA (34 sections, 39 tables)
+-- END OF SCHEMA (35 sections, 42 tables)
 -- =============================================================================
