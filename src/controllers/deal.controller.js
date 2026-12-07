@@ -96,7 +96,7 @@ async function loadProductsForDeals(dealIds, executor = pool) {
            p.category_id, p.sku, p.banner_image,
            (SELECT pi.image_url FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.display_order ASC, pi.id ASC LIMIT 1) AS image_url
     FROM deal_items di
-    JOIN products p ON p.id = di.product_id
+    JOIN products p ON p.id = di.product_id AND p.archived_at IS NULL
     WHERE di.deal_id IN (${placeholders})
     ORDER BY di.created_at ASC, di.id ASC
   `, dealIds);
@@ -169,9 +169,16 @@ export class DealController {
         ORDER BY created_at DESC
       `);
       const productsByDeal = await loadProductsForDeals(rows.map(row => row.id));
+      // A deal is only sellable while every product in it is still live; a paused
+      // display price would otherwise be charged for fewer products at checkout.
+      const [componentCounts] = await pool.query(
+        'SELECT deal_id, COUNT(*) AS total FROM deal_items GROUP BY deal_id'
+      );
+      const totalComponents = new Map(componentCounts.map(row => [row.deal_id, Number(row.total)]));
       const deals = rows
         .map(row => serializeDeal(row, productsByDeal.get(row.id) || []))
-        .filter(deal => deal.products.length >= MIN_DEAL_PRODUCTS);
+        .filter(deal => deal.products.length >= MIN_DEAL_PRODUCTS
+          && deal.products.length === (totalComponents.get(deal.id) || 0));
       res.json({ success: true, deals });
     } catch (error) {
       next(error);

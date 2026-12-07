@@ -30,7 +30,10 @@ export class CartController {
 
       // Bundle deals live in their own table; the cart shows them as one line.
       const [dealRows] = await pool.query(`
-        SELECT cdi.id AS item_id, cdi.deal_id, cdi.quantity, d.title AS deal_title, d.deal_price
+        SELECT cdi.id AS item_id, cdi.deal_id, cdi.quantity, d.title AS deal_title, d.deal_price,
+               (d.is_active = TRUE
+                 AND (d.starts_at IS NULL OR d.starts_at <= NOW())
+                 AND (d.ends_at IS NULL OR d.ends_at >= NOW())) AS deal_live
         FROM cart_deal_items cdi
         JOIN deals d ON d.id = cdi.deal_id
         WHERE cdi.cart_id = ?
@@ -38,13 +41,21 @@ export class CartController {
       `, [cartId]);
 
       const dealComponents = new Map();
+      const dealComponentCounts = new Map();
       if (dealRows.length > 0) {
         const dealIds = dealRows.map(row => row.deal_id);
         const placeholders = dealIds.map(() => '?').join(', ');
+        const [countRows] = await pool.query(
+          `SELECT deal_id, COUNT(*) AS total FROM deal_items WHERE deal_id IN (${placeholders}) GROUP BY deal_id`,
+          dealIds
+        );
+        for (const row of countRows) {
+          dealComponentCounts.set(row.deal_id, Number(row.total));
+        }
         const [componentRows] = await pool.query(`
           SELECT di.deal_id, di.product_id, di.quantity, p.name, p.price, p.stock, p.reserved_stock
           FROM deal_items di
-          JOIN products p ON p.id = di.product_id
+          JOIN products p ON p.id = di.product_id AND p.archived_at IS NULL
           WHERE di.deal_id IN (${placeholders})
           ORDER BY di.id ASC
         `, dealIds);
@@ -99,6 +110,7 @@ export class CartController {
 
       const formattedDealItems = dealRows.map(d => {
         const components = dealComponents.get(d.deal_id) || [];
+        const dealComplete = components.length > 0 && components.length === (dealComponentCounts.get(d.deal_id) || 0);
         const unitPrice = parseFloat(d.deal_price);
         const regularTotal = Math.round(components.reduce((sum, c) => sum + parseFloat(c.price) * c.quantity, 0) * 100) / 100;
         const availableBundles = components.length
@@ -115,7 +127,7 @@ export class CartController {
           quantity: d.quantity,
           lineTotal: Math.round(unitPrice * d.quantity * 100) / 100,
           availableStock: Math.max(0, availableBundles),
-          isAvailable: availableBundles >= d.quantity,
+          isAvailable: Boolean(d.deal_live) && dealComplete && availableBundles >= d.quantity,
           products: components.map(c => ({ productId: c.product_id, name: c.name, quantity: c.quantity }))
         };
       });
@@ -208,7 +220,7 @@ export class CartController {
 
       for (const component of components) {
         const [rows] = await pool.query(
-          'SELECT name, stock, reserved_stock FROM products WHERE id = ?',
+          'SELECT name, stock, reserved_stock FROM products WHERE id = ? AND archived_at IS NULL',
           [component.product_id]
         );
         if (!rows.length) {
