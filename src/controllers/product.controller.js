@@ -170,6 +170,7 @@ export class ProductController {
       ownerName: p.effective_owner_name || p.owner_name || undefined,
       ownerPhone: p.effective_owner_phone || p.owner_phone || undefined,
       ownerWhatsapp: p.effective_owner_whatsapp || p.owner_whatsapp || undefined,
+      ownerEmail: p.effective_owner_email || undefined,
       ownerBankName: p.owner_bank_name || undefined,
       ownerBankAccountTitle: p.owner_bank_account_title || undefined,
       ownerBankAccountNumber: p.owner_bank_account_number || undefined,
@@ -269,7 +270,8 @@ export class ProductController {
                COALESCE(p.owner_phone, u.primary_phone, u.phone) AS effective_owner_phone,
                COALESCE(p.owner_whatsapp, u.whatsapp_number, u.whatsapp_phone, u.primary_phone, u.phone) AS effective_owner_whatsapp,
                COALESCE(p.owner_name, u.full_name, u.name) AS effective_owner_name,
-               COALESCE(u.bank_name, '') AS owner_bank_name,
+               COALESCE(u.email, '') AS effective_owner_email,
+             COALESCE(u.bank_name, '') AS owner_bank_name,
                COALESCE(u.bank_account_title, '') AS owner_bank_account_title,
                COALESCE(u.bank_account_number, '') AS owner_bank_account_number
         FROM products p
@@ -512,6 +514,7 @@ export class ProductController {
              COALESCE(p.owner_phone, u.primary_phone, u.phone) AS effective_owner_phone,
              COALESCE(p.owner_whatsapp, u.whatsapp_number, u.whatsapp_phone, u.primary_phone, u.phone) AS effective_owner_whatsapp,
              COALESCE(p.owner_name, u.full_name, u.name) AS effective_owner_name,
+             COALESCE(u.email, '') AS effective_owner_email,
              COALESCE(u.bank_name, '') AS owner_bank_name,
              COALESCE(u.bank_account_title, '') AS owner_bank_account_title,
              COALESCE(u.bank_account_number, '') AS owner_bank_account_number
