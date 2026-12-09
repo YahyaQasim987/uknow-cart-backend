@@ -5,6 +5,36 @@ const round2 = value => Math.round((Number(value) || 0) * 100) / 100;
 const MAX_DEAL_PRODUCTS = 20;
 const MIN_DEAL_PRODUCTS = 2;
 
+// Storefront surfaces a deal can be published to, mirroring the ad placement model.
+const DEAL_PLACEMENTS = ['home_deals', 'home_in_feed', 'shop_in_feed', 'search_in_feed'];
+const DEFAULT_DEAL_PLACEMENTS = ['home_deals', 'home_in_feed'];
+
+function normalizePlacements(raw) {
+  if (!Array.isArray(raw)) return [...DEFAULT_DEAL_PLACEMENTS];
+  const unique = [...new Set(
+    raw.map(value => (typeof value === 'string' ? value.trim() : '')).filter(value => DEAL_PLACEMENTS.includes(value))
+  )];
+  return unique.length ? unique : [...DEFAULT_DEAL_PLACEMENTS];
+}
+
+function readPlacements(row) {
+  if (Array.isArray(row.placements)) return normalizePlacements(row.placements);
+  if (typeof row.placements === 'string') {
+    try {
+      return normalizePlacements(JSON.parse(row.placements));
+    } catch {
+      return [...DEFAULT_DEAL_PLACEMENTS];
+    }
+  }
+  return [...DEFAULT_DEAL_PLACEMENTS];
+}
+
+function normalizePriority(value) {
+  const parsed = parseInt(value, 10);
+  if (!Number.isFinite(parsed)) return 50;
+  return Math.min(100, Math.max(1, parsed));
+}
+
 function badRequest(message) {
   const error = new Error(message);
   error.statusCode = 400;
@@ -78,6 +108,8 @@ function serializeDeal(row, productRows) {
     regularTotal,
     savings,
     savingsPercent: regularTotal > 0 ? Math.round((savings / regularTotal) * 100) : 0,
+    placements: readPlacements(row),
+    priority: Number(row.priority ?? 50),
     isActive: Boolean(row.is_active),
     startsAt: row.starts_at || null,
     endsAt: row.ends_at || null,
@@ -151,6 +183,8 @@ function validateDealPayload(body, items) {
     regularTotal,
     badge: badge || null,
     imageUrl: imageUrl || null,
+    placements: normalizePlacements(body?.placements),
+    priority: normalizePriority(body?.priority),
     startsAt,
     endsAt,
     isActive: body?.isActive === undefined ? true : Boolean(body.isActive)
@@ -175,10 +209,13 @@ export class DealController {
         'SELECT deal_id, COUNT(*) AS total FROM deal_items GROUP BY deal_id'
       );
       const totalComponents = new Map(componentCounts.map(row => [row.deal_id, Number(row.total)]));
+      const requestedPlacement = typeof req.query?.placement === 'string' ? req.query.placement.trim() : '';
       const deals = rows
         .map(row => serializeDeal(row, productsByDeal.get(row.id) || []))
         .filter(deal => deal.products.length >= MIN_DEAL_PRODUCTS
-          && deal.products.length === (totalComponents.get(deal.id) || 0));
+          && deal.products.length === (totalComponents.get(deal.id) || 0))
+        .filter(deal => !requestedPlacement || deal.placements.includes(requestedPlacement))
+        .sort((a, b) => b.priority - a.priority);
       res.json({ success: true, deals });
     } catch (error) {
       next(error);
@@ -209,11 +246,12 @@ export class DealController {
       await connection.beginTransaction();
       try {
         await connection.query(`
-          INSERT INTO deals (id, title, description, deal_price, badge, image_url, is_active, starts_at, ends_at, created_by)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO deals (id, title, description, deal_price, badge, image_url, placements, priority, is_active, starts_at, ends_at, created_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `, [
           dealId, payload.title, payload.description, payload.dealPrice, payload.badge,
-          payload.imageUrl, payload.isActive, payload.startsAt, payload.endsAt, adminId
+          payload.imageUrl, JSON.stringify(payload.placements), payload.priority,
+          payload.isActive, payload.startsAt, payload.endsAt, adminId
         ]);
         for (const item of validated) {
           await connection.query(
@@ -257,10 +295,12 @@ export class DealController {
       try {
         await connection.query(`
           UPDATE deals
-          SET title = ?, description = ?, deal_price = ?, badge = ?, image_url = ?, is_active = ?, starts_at = ?, ends_at = ?
+          SET title = ?, description = ?, deal_price = ?, badge = ?, image_url = ?,
+              placements = ?, priority = ?, is_active = ?, starts_at = ?, ends_at = ?
           WHERE id = ?
         `, [
           payload.title, payload.description, payload.dealPrice, payload.badge, payload.imageUrl,
+          JSON.stringify(payload.placements), payload.priority,
           payload.isActive, payload.startsAt, payload.endsAt, id
         ]);
         await connection.query('DELETE FROM deal_items WHERE deal_id = ?', [id]);

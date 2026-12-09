@@ -1292,6 +1292,8 @@ CREATE TABLE IF NOT EXISTS `deals` (
   `deal_price` DECIMAL(12, 2) NOT NULL,
   `badge` VARCHAR(50) NULL,
   `image_url` VARCHAR(500) NULL,
+  `placements` JSON NULL,
+  `priority` INT NOT NULL DEFAULT 50,
   `is_active` BOOLEAN NOT NULL DEFAULT TRUE,
   `starts_at` DATETIME NULL,
   `ends_at` DATETIME NULL,

@@ -402,6 +402,21 @@ export async function runMigrations() {
       }
     }
 
+    const dealCompatibilityColumns = [
+      ['placements', 'JSON NULL'],
+      ['priority', 'INT NOT NULL DEFAULT 50']
+    ];
+    for (const [columnName, definition] of dealCompatibilityColumns) {
+      const [columns] = await connection.query(
+        'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?',
+        ['deals', columnName]
+      );
+      if (columns.length === 0) {
+        await connection.query(`ALTER TABLE deals ADD COLUMN ${columnName} ${definition}`);
+        logger.info(`Added deals.${columnName} for existing installations.`);
+      }
+    }
+
     await connection.query(`
       ALTER TABLE seo_image_alts
       MODIFY COLUMN entity_type ENUM('product', 'category', 'sub_category', 'brand', 'page', 'banner') NOT NULL
