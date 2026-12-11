@@ -413,6 +413,10 @@ export class SettingController {
     try {
       await ensureLogoColumn();
 
+      // "light" logo shows on the light theme, "dark" logo on the dark theme.
+      const requestedTheme = String(req.query.theme || 'light').toLowerCase();
+      const theme = requestedTheme === 'dark' ? 'dark' : 'light';
+
       const fileHandle = await fsPromises.open(req.file.path, 'r');
       let header;
       try {
@@ -442,27 +446,41 @@ export class SettingController {
       const logoUrl = `${config.apiPublicUrl}/uploads/logo/${encodeURIComponent(req.file.filename)}`;
       const relativeUrl = `/uploads/logo/${encodeURIComponent(req.file.filename)}`;
 
-      // Remove previous logo file if on local disk
+      // Read the current row so only this theme's previous file is removed.
+      let existingRow = null;
+      let currentExtra = {};
       try {
-        const [existing] = await pool.query('SELECT store_logo_url FROM store_settings WHERE id = 1');
-        if (existing.length > 0 && existing[0].store_logo_url) {
-          const oldUrl = existing[0].store_logo_url;
-          if (oldUrl.includes('/uploads/logo/')) {
-            const oldFilename = path.basename(oldUrl.split('?')[0]);
-            const oldPath = path.join(storeLogoRoot, oldFilename);
-            if (oldPath !== req.file.path && fs.existsSync(oldPath)) {
-              try { await fsPromises.unlink(oldPath); } catch (e) {}
-            }
-          }
+        const [existing] = await pool.query('SELECT store_logo_url, extra_data FROM store_settings WHERE id = 1');
+        existingRow = existing[0] || null;
+        if (existingRow?.extra_data) {
+          currentExtra = typeof existingRow.extra_data === 'string'
+            ? JSON.parse(existingRow.extra_data || '{}')
+            : (existingRow.extra_data || {});
         }
       } catch (e) {}
 
-      // Save to database
+      const previousThemeUrl = theme === 'dark'
+        ? (currentExtra.storeLogoDarkUrl || null)
+        : (currentExtra.storeLogoLightUrl || existingRow?.store_logo_url || null);
+
+      // Remove the previous file for this theme only (the other theme stays).
+      if (previousThemeUrl && previousThemeUrl.includes('/uploads/logo/')) {
+        try {
+          const oldFilename = path.basename(previousThemeUrl.split('?')[0]);
+          const oldPath = path.join(storeLogoRoot, oldFilename);
+          if (oldPath !== req.file.path && fs.existsSync(oldPath)) {
+            await fsPromises.unlink(oldPath);
+          }
+        } catch (e) {}
+      }
+
+      // Save to database: store_logo_url keeps the light logo as the default,
+      // and both theme URLs live in extra_data so the storefront can pick one.
       try {
         await pool.query(
           `INSERT INTO store_settings (id, store_name, store_tagline, store_address, support_email, support_phone, whatsapp_number, store_logo_url)
            VALUES (1, ?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE store_logo_url = VALUES(store_logo_url)`,
+           ON DUPLICATE KEY UPDATE store_logo_url = COALESCE(VALUES(store_logo_url), store_logo_url)`,
           [
             CANONICAL_SETTINGS.storeName,
             CANONICAL_SETTINGS.storeTagline,
@@ -470,21 +488,23 @@ export class SettingController {
             CANONICAL_SETTINGS.supportEmail,
             CANONICAL_SETTINGS.supportPhone,
             CANONICAL_SETTINGS.whatsappNumber,
-            logoUrl
+            theme === 'light' ? logoUrl : null
           ]
         );
       } catch (dbErr) {
-        try {
-          const [cur] = await pool.query('SELECT extra_data FROM store_settings WHERE id = 1');
-          let extra = {};
-          if (cur.length > 0) {
-            extra = typeof cur[0].extra_data === 'string' ? JSON.parse(cur[0].extra_data || '{}') : (cur[0].extra_data || {});
-          }
-          extra.storeLogoUrl = logoUrl;
-          await pool.query('UPDATE store_settings SET extra_data = ? WHERE id = 1', [JSON.stringify(extra)]);
-        } catch (extraErr) {
-          logger.error('Failed to update extra_data with logoUrl', { error: extraErr.message });
-        }
+        logger.error('Failed to store logo URL column', { error: dbErr.message });
+      }
+
+      try {
+        const nextExtra = {
+          ...currentExtra,
+          ...(theme === 'dark'
+            ? { storeLogoDarkUrl: logoUrl }
+            : { storeLogoLightUrl: logoUrl, storeLogoUrl: logoUrl })
+        };
+        await pool.query('UPDATE store_settings SET extra_data = ? WHERE id = 1', [JSON.stringify(nextExtra)]);
+      } catch (extraErr) {
+        logger.error('Failed to update extra_data with logoUrl', { error: extraErr.message });
       }
 
       // Realtime broadcast
@@ -505,7 +525,8 @@ export class SettingController {
 
       return res.status(201).json({
         success: true,
-        message: 'Store logo uploaded and saved successfully.',
+        message: `Store ${theme} logo uploaded and saved successfully.`,
+        theme,
         logoUrl,
         relativeUrl,
         filename: req.file.filename

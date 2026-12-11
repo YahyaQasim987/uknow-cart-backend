@@ -297,7 +297,7 @@ export class ProductController {
         params.push(category);
       }
       if (subCategory && subCategory !== 'all') {
-        sql += ' AND p.sub_category = ?';
+        sql += ' AND LOWER(p.sub_category) = LOWER(?)';
         params.push(subCategory);
       }
       if (brand && brand !== 'all') {

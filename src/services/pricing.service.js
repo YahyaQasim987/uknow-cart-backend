@@ -145,6 +145,9 @@ export class PricingService {
       Number(customSettings.urgentShippingFee ?? config.pricing.urgentShippingFee)
     );
     const isUrgent = deliverySpeed === 'urgent';
+    // Karachi orders pay Rs. 200 delivery; every other city pays the standard fee.
+    const isKarachiDelivery = String(city || '').trim().toLowerCase() === 'karachi';
+    const cityShippingFee = isKarachiDelivery ? 200 : standardShippingFee;
 
     let subtotalCents = 0;
     const validatedItems = [];
@@ -324,7 +327,7 @@ export class PricingService {
       return max;
     }, null);
 
-    const baseShippingFee = productMaxDelivery !== null ? productMaxDelivery : standardShippingFee;
+    const baseShippingFee = productMaxDelivery !== null ? productMaxDelivery : cityShippingFee;
     const deliveryChargeSource = productMaxDelivery !== null ? 'custom' : 'standard';
     const freeShippingEligible = false;
     const urgentFee = isUrgent ? urgentShippingFee : 0;
