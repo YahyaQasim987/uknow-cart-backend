@@ -3,6 +3,7 @@ import cors from 'cors';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from './config/env.js';
+import { pool } from './config/db.js';
 import apiRouter from './routes/index.js';
 import { notFoundHandler, errorHandler } from './middlewares/error.middleware.js';
 import { requestLogging } from './middlewares/request-logging.middleware.js';
@@ -28,14 +29,26 @@ app.use((req, res, next) => {
 
 app.use(requestLogging);
 
+// Loopback origins are allowed only in non-production environments and only
+// when the origin is a real localhost/loopback host (not just a substring).
+function isLocalDevOrigin(origin) {
+  if (config.nodeEnv === 'production') return false;
+  try {
+    const { protocol, hostname } = new URL(origin);
+    if (protocol !== 'http:' && protocol !== 'https:') return false;
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
 // Secure Configurable CORS with explicit allowlist (no wildcard with credentials)
 app.use(cors({
   origin: (origin, callback) => {
     // Allow non-browser requests without origin (cURL, mobile clients, server-to-server)
     if (!origin) return callback(null, true);
 
-    const isAllowed = config.allowedOrigins.includes(origin) ||
-      (config.nodeEnv !== 'production' && (origin.includes('localhost') || origin.includes('127.0.0.1')));
+    const isAllowed = config.allowedOrigins.includes(origin) || isLocalDevOrigin(origin);
 
     if (isAllowed) {
       return callback(null, true);
@@ -77,10 +90,29 @@ app.use('/api/v1', (req, res, next) => {
   next();
 });
 
-// Health Check Endpoint
-app.get('/api/health', (req, res) => {
-  res.json({
-    status: 'healthy',
+// Health Check Endpoint (includes a live database probe)
+app.get('/api/health', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+
+  let databaseHealthy = false;
+  let timer;
+  try {
+    databaseHealthy = await Promise.race([
+      pool.query('SELECT 1').then(() => true),
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve(false), 3000);
+        if (typeof timer.unref === 'function') timer.unref();
+      })
+    ]);
+  } catch {
+    databaseHealthy = false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+
+  res.status(databaseHealthy ? 200 : 503).json({
+    status: databaseHealthy ? 'healthy' : 'unhealthy',
+    database: databaseHealthy ? 'connected' : 'unavailable',
     service: 'atelier-uknow-backend',
     version: '1.0.0',
     timestamp: new Date().toISOString(),

@@ -5,23 +5,55 @@ import { logger } from '../utils/logger.js';
 import { config } from '../config/env.js';
 import { pool } from '../config/db.js';
 
+async function loadLiveUser(userId) {
+  const [rows] = await pool.query('SELECT role, status FROM users WHERE id = ? LIMIT 1', [userId]);
+  return rows[0] || null;
+}
+
 export function setupSocketGateway(io) {
-  // Optional auth middleware for socket connections
-  io.use((socket, next) => {
+  // Optional auth middleware for socket connections.
+  // A token is trusted only after the live database status is confirmed;
+  // failures fall back to a public guest socket (fail closed).
+  io.use(async (socket, next) => {
     const token = socket.handshake.auth?.token || socket.handshake.query?.token;
-    if (token) {
-      try {
-        const decoded = jwt.verify(token, config.jwt.secret);
-        socket.user = decoded;
-      } catch (err) {
-        // Allow unauthenticated connection for public guest shoppers
+    if (!token) return next();
+
+    let decoded;
+    try {
+      decoded = jwt.verify(token, config.jwt.secret);
+    } catch (err) {
+      // Allow unauthenticated connection for public guest shoppers
+      return next();
+    }
+
+    if (!decoded?.id || decoded.status === 'suspended') {
+      return next();
+    }
+
+    try {
+      const live = await loadLiveUser(decoded.id);
+      if (!live || live.status === 'suspended') {
+        return next();
       }
+      socket.user = {
+        ...decoded,
+        role: live.role || decoded.role,
+        status: live.status || 'active'
+      };
+    } catch (dbErr) {
+      // Never grant an authenticated socket identity when the DB is unavailable.
+      logger.warn(`Socket ${socket.id} auth status check failed: ${dbErr.message}`);
+      return next();
     }
     next();
   });
 
   io.on('connection', (socket) => {
     logger.info(`Socket connected: ${socket.id} (user: ${socket.user?.id || 'guest'})`);
+
+    const deny = (callback, message) => {
+      if (typeof callback === 'function') callback({ success: false, message });
+    };
 
     // Auto-join user-specific room and admin room if authorized
     if (socket.user?.id) {
@@ -40,33 +72,78 @@ export function setupSocketGateway(io) {
         : {};
       const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : callbackArgument;
       if (typeof room !== 'string' || room.length > 100) {
-        if (typeof callback === 'function') callback({ success: false, message: 'Invalid room identifier.' });
+        deny(callback, 'Invalid room identifier.');
         return;
       }
 
-      // 1. Authorize Admin Room (Strictly only 'admin' role)
-      if (room === 'admin' || room.startsWith('admin:')) {
-        if (socket.user?.role !== 'admin') {
-          logger.warn(`Unauthorized attempt by socket ${socket.id} to join room "${room}"`);
-          if (typeof callback === 'function') callback({ success: false, message: 'Forbidden. Admin role required.' });
-          return;
-        }
-        if (room.startsWith('admin:') && room !== `admin:${socket.user.id}`) {
-          if (typeof callback === 'function') callback({ success: false, message: 'Forbidden. You may only join your own merchant room.' });
+      const isAdminRoom = room === 'admin' || room.startsWith('admin:');
+      const isUserRoom = room.startsWith('user:');
+      const isOrderRoom = room.startsWith('order:');
+
+      if (!isAdminRoom && !isUserRoom && !isOrderRoom) {
+        deny(callback, 'Forbidden. Unknown room.');
+        return;
+      }
+
+      // Re-check the live account status on every secure room join so a
+      // suspension or role change applies to already connected sockets too.
+      if (socket.user?.id) {
+        try {
+          const live = await loadLiveUser(socket.user.id);
+          if (!live || live.status === 'suspended') {
+            for (const joinedRoom of socket.rooms) {
+              if (joinedRoom !== socket.id) socket.leave(joinedRoom);
+            }
+            socket.user = undefined;
+            logger.warn(`Socket ${socket.id} lost access after live status check.`);
+            deny(callback, live ? 'Account is suspended.' : 'Account is no longer active.');
+            return;
+          }
+          socket.user.role = live.role || socket.user.role;
+          socket.user.status = live.status || 'active';
+        } catch (dbErr) {
+          logger.warn(`Socket ${socket.id} live status check failed: ${dbErr.message}`);
+          deny(callback, 'Unable to verify account status right now. Please try again.');
           return;
         }
       }
 
-      // 2. Authorize Order Room ("order:AUK-123456-789")
-      if (room.startsWith('order:')) {
-        const orderId = room.replace('order:', '').trim();
+      // 1. Authorize Admin Room (Strictly only 'admin' role)
+      if (isAdminRoom) {
+        if (socket.user?.role !== 'admin') {
+          logger.warn(`Unauthorized attempt by socket ${socket.id} to join room "${room}"`);
+          deny(callback, 'Forbidden. Admin role required.');
+          return;
+        }
+        if (room.startsWith('admin:') && room !== `admin:${socket.user.id}`) {
+          deny(callback, 'Forbidden. You may only join your own merchant room.');
+          return;
+        }
+      }
+
+      // 2. Authorize personal user room (strictly the socket's own room)
+      if (isUserRoom) {
+        if (!socket.user?.id || room !== `user:${socket.user.id}`) {
+          logger.warn(`Unauthorized attempt by socket ${socket.id} to join room "${room}"`);
+          deny(callback, 'Forbidden. You may only join your own user room.');
+          return;
+        }
+      }
+
+      // 3. Authorize Order Room ("order:AUK-123456-789")
+      if (isOrderRoom) {
+        const orderId = room.slice('order:'.length).trim();
+        if (!orderId) {
+          deny(callback, 'Invalid order identifier.');
+          return;
+        }
         const isAdmin = socket.user?.role === 'admin';
 
         if (!isAdmin) {
           try {
             const [rows] = await pool.query('SELECT user_id, customer_id, guest_access_token FROM `orders` WHERE id = ?', [orderId]);
             if (rows.length === 0) {
-              if (typeof callback === 'function') callback({ success: false, message: 'Order not found.' });
+              deny(callback, 'Order not found.');
               return;
             }
 
@@ -74,16 +151,22 @@ export function setupSocketGateway(io) {
             const guestToken = options.guestToken || socket.handshake.auth?.guestToken || socket.handshake.query?.guestToken;
 
             const orderOwnerId = order.customer_id || order.user_id;
-            const isOwner = socket.user && orderOwnerId && socket.user.id === orderOwnerId;
-            const isValidGuest = !orderOwnerId && guestToken && guestToken === order.guest_access_token;
+            const isOwner = Boolean(socket.user?.id && orderOwnerId && socket.user.id === orderOwnerId);
+            const isValidGuest = !orderOwnerId &&
+              typeof guestToken === 'string' &&
+              guestToken.length > 0 &&
+              guestToken === order.guest_access_token;
 
             if (!isOwner && !isValidGuest) {
               logger.warn(`Unauthorized attempt to join order room "${room}" by socket ${socket.id}`);
-              if (typeof callback === 'function') callback({ success: false, message: 'Forbidden. Order ownership required.' });
+              deny(callback, 'Forbidden. Order ownership required.');
               return;
             }
           } catch (dbErr) {
-            // If DB offline, allow in test mock mode
+            // Fail closed: never allow a room when ownership cannot be verified.
+            logger.warn(`Order room authorization failed for socket ${socket.id}: ${dbErr.message}`);
+            deny(callback, 'Unable to verify order access right now. Please try again.');
+            return;
           }
         }
       }

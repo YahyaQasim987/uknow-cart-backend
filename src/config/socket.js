@@ -5,15 +5,20 @@ import { logger } from '../utils/logger.js';
 let ioInstance = null;
 
 export function initSocketServer(httpServer) {
-  ioInstance = new Server(httpServer, {
-    cors: {
-      origin: [
-        ...config.allowedOrigins,
+  // Localhost origins are only trusted outside production.
+  const localDevOrigins = config.nodeEnv === 'production'
+    ? []
+    : [
         'http://localhost:3000',
         'https://localhost:3000',
         'http://127.0.0.1:3000',
         'https://127.0.0.1:3000'
-      ],
+      ];
+  const socketOrigins = [...new Set([...config.allowedOrigins, ...localDevOrigins])];
+
+  ioInstance = new Server(httpServer, {
+    cors: {
+      origin: socketOrigins,
       methods: ['GET', 'POST'],
       credentials: true
     },
