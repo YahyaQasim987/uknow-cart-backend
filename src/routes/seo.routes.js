@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { SeoController } from '../controllers/seo.controller.js';
 import { authenticate, requireAdmin } from '../middlewares/auth.middleware.js';
+import { cacheResponse } from '../middlewares/cache.middleware.js';
 
 const router = Router();
 
@@ -9,7 +10,7 @@ router.get('/robots.txt', SeoController.getRobots);
 router.get('/sitemap.xml', SeoController.getSitemap);
 router.get('/sitemap', SeoController.getSitemap);
 router.get('/redirects', SeoController.listRedirects);
-router.get('/entities', SeoController.listEntities);
+router.get('/entities', cacheResponse(600), SeoController.listEntities);
 router.get('/entity', SeoController.getEntity);
 router.get('/jsonld/:productId', SeoController.getJsonLd);
 

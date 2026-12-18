@@ -9,6 +9,7 @@ import { requestLogging } from './middlewares/request-logging.middleware.js';
 import { getIO } from './config/socket.js';
 import { SOCKET_EVENTS } from './socket/events.js';
 import { logger } from './utils/logger.js';
+import { apiCache } from './utils/memory-cache.js';
 
 export const app = express();
 const uploadsDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../uploads');
@@ -47,7 +48,7 @@ app.use(cors({
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Guest-Token', 'X-Client-Order-Id'],
-  exposedHeaders: ['X-Request-Id']
+  exposedHeaders: ['X-Request-Id', 'X-Cache']
 }));
 
 // Body Parsing with safe size limits
@@ -55,8 +56,26 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use('/uploads', express.static(uploadsDirectory, {
   fallthrough: false,
-  maxAge: config.nodeEnv === 'production' ? '1d' : 0
+  maxAge: config.nodeEnv === 'production' ? '7d' : 0,
+  immutable: config.nodeEnv === 'production'
 }));
+
+// Public catalog responses can be cached briefly by browsers/proxies;
+// account, cart, order and auth endpoints must never be stored.
+const PRIVATE_API_PATHS = /^\/api\/v1\/(orders|cart|wishlist|auth|customers|expenses|analytics|notifications|payments|payment-policies|private-uploads|uploads|broadcasts|fraud|refunds|inventory|discounts|couriers|tax|comparison)(\/|$)/i;
+const PUBLIC_CATALOG_PATHS = /^\/api\/v1\/(products|categories|brands|banners|settings|deals|ads|seo)(\/|$)/i;
+const ADMIN_API_PATHS = /\/(admin|my-orders|payment-proofs)(\/|$)|^\/api\/v1\/seo\/(images|robots|audit|keywords)(\/|$)/i;
+app.use('/api/v1', (req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    const pathOnly = req.originalUrl.split('?')[0];
+    if (PRIVATE_API_PATHS.test(pathOnly) || ADMIN_API_PATHS.test(pathOnly)) {
+      res.setHeader('Cache-Control', 'private, no-store');
+    } else if (PUBLIC_CATALOG_PATHS.test(pathOnly)) {
+      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    }
+  }
+  next();
+});
 
 // Health Check Endpoint
 app.get('/api/health', (req, res) => {
@@ -87,6 +106,27 @@ app.use('/api/v1', (req, res, next) => {
     const publicReviewSubmission = resource === 'reviews' && method === 'POST';
     const adEngagement = resource === 'ads' && /\/(impression|click)$/.test(requestPath);
 
+    // Purge matching backend cache entries for every successful mutation.
+    if (!adEngagement) {
+      const purgeMap = {
+        products: ['products', 'facets', 'deals'],
+        variants: ['products', 'facets', 'deals'],
+        inventory: ['products', 'inventory', 'deals'],
+        orders: ['products', 'facets', 'deals', 'inventory'],
+        categories: ['categories', 'brands', 'facets', 'products'],
+        brands: ['categories', 'brands', 'facets', 'products'],
+        banners: ['banners', 'facets'],
+        settings: ['settings'],
+        deals: ['deals'],
+        ads: ['ads'],
+        reviews: ['reviews', 'products'],
+        discounts: ['deals', 'products', 'facets'],
+        seo: ['seo']
+      };
+      const resourcesToPurge = purgeMap[resource];
+      if (resourcesToPurge) apiCache.purgeByResources(resourcesToPurge);
+    }
+
     if (!adminMutation && !customerOrderMutation && !publicReviewSubmission && !adEngagement) return;
 
     try {
@@ -97,7 +137,7 @@ app.use('/api/v1', (req, res, next) => {
       const io = getIO();
       io.to('admin').emit(SOCKET_EVENTS.ADMIN_DATA_CHANGED, event);
       const storefrontMutation = (adminMutation &&
-        ['products', 'categories', 'brands', 'banners', 'discounts', 'settings', 'tax', 'ads', 'reviews'].includes(resource)) ||
+        ['products', 'categories', 'brands', 'banners', 'discounts', 'settings', 'tax', 'ads', 'reviews', 'deals', 'inventory'].includes(resource)) ||
         publicReviewSubmission;
       if (storefrontMutation) {
         io.emit(SOCKET_EVENTS.STOREFRONT_DATA_CHANGED, event);

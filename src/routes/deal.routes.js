@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import { DealController } from '../controllers/deal.controller.js';
 import { authenticate, requireAdmin } from '../middlewares/auth.middleware.js';
+import { cacheResponse } from '../middlewares/cache.middleware.js';
 
 const router = Router();
 
 // Storefront: live deals only.
-router.get('/', DealController.listPublic);
+router.get('/', cacheResponse(300), DealController.listPublic);
 
 // Admin management.
 router.get('/admin', authenticate, requireAdmin, DealController.listAdmin);

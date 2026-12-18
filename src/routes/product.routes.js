@@ -2,12 +2,13 @@ import { Router } from 'express';
 import { ProductController } from '../controllers/product.controller.js';
 import { VariantController } from '../controllers/variant.controller.js';
 import { authenticate, optionalAuth, requireAdmin } from '../middlewares/auth.middleware.js';
+import { cacheResponse } from '../middlewares/cache.middleware.js';
 
 const router = Router();
 
-router.get('/', optionalAuth, ProductController.list);
-router.get('/facets', ProductController.facets);
-router.get('/:id', optionalAuth, ProductController.getById);
+router.get('/', optionalAuth, cacheResponse(180), ProductController.list);
+router.get('/facets', cacheResponse(300), ProductController.facets);
+router.get('/:id', optionalAuth, cacheResponse(300), ProductController.getById);
 // Global SKU generator (admin only) - must stay above the parametric routes.
 router.post('/generate-sku', authenticate, requireAdmin, ProductController.generateSku);
 router.post('/', authenticate, requireAdmin, ProductController.create);

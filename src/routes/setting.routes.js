@@ -3,6 +3,7 @@ import { SettingController, CouponController } from '../controllers/setting.cont
 import { authenticate, requireAdmin } from '../middlewares/auth.middleware.js';
 import { uploadStoreLogo } from '../middlewares/upload.middleware.js';
 import { optimizeUploadedImages } from '../middlewares/image-compress.middleware.js';
+import { cacheResponse } from '../middlewares/cache.middleware.js';
 
 const router = Router();
 
@@ -14,7 +15,7 @@ router.put('/logo', authenticate, requireAdmin, SettingController.updateLogo);
 router.delete('/logo', authenticate, requireAdmin, SettingController.deleteLogo);
 
 // Store settings
-router.get('/', SettingController.getSettings);
+router.get('/', cacheResponse(600), SettingController.getSettings);
 router.put('/', authenticate, requireAdmin, SettingController.updateSettings);
 
 // Coupon validation

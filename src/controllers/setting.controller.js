@@ -392,6 +392,7 @@ export class SettingController {
         const filename = path.basename(logoUrl.split('?')[0]);
         const filePath = path.join(storeLogoRoot, filename);
         if (fs.existsSync(filePath)) {
+          res.setHeader('Cache-Control', 'public, max-age=3600');
           return res.sendFile(filePath);
         }
       }

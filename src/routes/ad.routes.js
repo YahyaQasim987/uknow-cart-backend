@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import { AdController } from '../controllers/ad.controller.js';
 import { authenticate, requireAdmin } from '../middlewares/auth.middleware.js';
+import { cacheResponse } from '../middlewares/cache.middleware.js';
 
 const router = Router();
 
 // Public endpoints
-router.get('/', AdController.listActive);
+router.get('/', cacheResponse(180), AdController.listActive);
 router.post('/:id/impression', AdController.recordImpression);
 router.post('/:id/click', AdController.recordClick);
 

@@ -17,11 +17,12 @@ import {
   updateCarouselSettings
 } from '../controllers/banner.controller.js';
 import { requireAdmin, optionalAuth } from '../middlewares/auth.middleware.js';
+import { cacheResponse } from '../middlewares/cache.middleware.js';
 
 const router = Router();
 
 // Storefront combined bundle
-router.get('/', optionalAuth, getStorefrontBanners);
+router.get('/', optionalAuth, cacheResponse(600), getStorefrontBanners);
 
 // Carousel Settings
 router.get('/carousel-settings', getCarouselSettings);
